@@ -71,9 +71,6 @@
 
 
 namespace ns3 {
-    bool ArbiterGSPriorityDeflection::printed = false;
-    bool ArbiterGSPriorityDeflection::printed2 = false;
-
     // ******************************
     // ====== Public Functions ======
     // ******************************
@@ -98,9 +95,7 @@ namespace ns3 {
         m_refresh_time = Simulator::Now() + MilliSeconds(CACHE_REFRESH_RATE);
         m_next_hop_list = next_hop_list;
         
-        if (!printed && this_node != nullptr && this_node->GetId() == 1) {
-            printed = true;
-            
+        if (this_node != nullptr && this_node->GetId() == 1) {
             std::cout << "VERBOSE: " <<  VERBOSE << "\n";       
             std::cout << "GET_PATH_LENS: " <<  GET_PATH_LENS << "\n";          
             std::cout << "FLAGS: " << FLAGS << "\n";       
@@ -124,7 +119,6 @@ namespace ns3 {
             std::cout << "WEIGHT DECAY RATE: " << WEIGHT_DECAY_RATE << "\n";      
             std::cout << "WEIGHT LEARNING RATE: " <<  WEIGHT_LEARN_RATE << "\n";      
         }
-        
     }
 
     NextHopOption ArbiterGSPriorityDeflection::TopologySatelliteNetworkDecide(
@@ -148,7 +142,7 @@ namespace ns3 {
         };
         
         // if the next hop list is invalid
-        if (HandleBasicHopErrors(next_hops, next_node_id, my_if_id, next_if_id)) { 
+        if (InitializeNextHop(next_hops, next_node_id, my_if_id, next_if_id)) { 
             if (next_hops.empty()) {
                 return std::make_tuple(-2, -2, -2);
             } else {
@@ -184,12 +178,7 @@ namespace ns3 {
     }
 
     void ArbiterGSPriorityDeflection::log_paths(PacketRoutingContext ctx) {
-        if (!printed2) {
-            std::cout << std::to_string(m_id) << std::endl;
-            printed2 = true;
-        }
         Time t = Simulator::Now();
-        //std::cout << std::to_string(ctx.target_node_id) << " TIME: " <<  t.GetSeconds() << std::endl;
         Ptr<Packet> nonConstPkt = const_cast<Packet*>(PeekPointer(ctx.pkt));
 
         // Handle PathDeflectionTag
@@ -294,6 +283,7 @@ namespace ns3 {
             HandleWeights(context);
             m_cache.clear();
         } 
+
         // check if we should compute/recompute the entry
         return GetCacheValue(context, key);
     }
@@ -304,7 +294,7 @@ namespace ns3 {
         PathDeflectionTag tag;
         bool urgent = ttl < 3 || (context.pkt->PeekPacketTag(tag) && tag.GetNumDeflections() > MAX_DEFLECTIONS);
         bool new_flow = m_cache.find(key) == m_cache.end();
-        // If ttl is too low to deflect or too many deflection occured
+        // If ttl is too low to deflect or too many deflections occured
         if (urgent) {
             return  GetUrgentCacheValue(context, key);   
         }
@@ -792,7 +782,7 @@ namespace ns3 {
     // ======= Packet/Flow Helpers =======
     // ***********************************
 
-    bool ArbiterGSPriorityDeflection::HandleBasicHopErrors(
+    bool ArbiterGSPriorityDeflection::InitializeNextHop(
             const std::vector<NextHopOption> &next_hops,
             int32_t& next_node_id, 
             int32_t& my_if_id,
@@ -886,25 +876,3 @@ namespace ns3 {
     }
 
 }
-
-/*
-**********************
-*   TASKS            *
-**********************
-*   BUILD GRAPH
-    *   MEASURE GS CONNECTIONS OVER TIME
-    *   MEASURE THROUGHPUT OVER TIME
-    *   CHECK CORRELATION
-*   GRAPH RATIO CDF
-    *   HASH VS CACHE?
-    *   DEGREE NONSENSE?
-    
-*   TEST TOP (IMPROVE)
-    *   PICK WORST TOP
-    *   TRY TO FIND WORST PAIR? -> PUT IN AB OR COMP
-
-*   IMPROVEMENT IDEAS:
-    *   FINE TOON PARAMS?
-        *   NEED STRESS TEST SINCE MOST VARS ARE RARE TO BE USED
-
-*/

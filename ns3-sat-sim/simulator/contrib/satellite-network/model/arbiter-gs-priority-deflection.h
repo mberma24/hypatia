@@ -82,7 +82,7 @@ namespace std {
     };
 }
 
-// hash for tje flowkey 4-tuple (src IP, dst IP, src port, dst port)
+// hash for the flowkey 4-tuple (src IP, dst IP, src port, dst port)
 struct FlowHash {
     std::size_t operator()(const CacheKey& t) const {
         std::size_t h1 = std::hash<uint32_t>{}(std::get<0>(t));
@@ -193,8 +193,6 @@ private:
     // each maps a target ground station to some timer
     Time m_path_time; 
     std::vector<int32_t> m_path_lengths; 
-    static bool printed;
-    static bool printed2;
 
     void log_paths(PacketRoutingContext ctx);
 
@@ -477,7 +475,7 @@ private:
     // ***********************************
 
     /**
-     * Given the index of the checkpoint flag we want, returns said flag.
+     * Initializes the default next hop and validates its routing information.
      *
      * @param next_hops     A vector of next hops options.
      * @param next_node_id  The default next node id.
@@ -486,7 +484,7 @@ private:
      * 
      * @return              The checkpoint.
      */
-    bool HandleBasicHopErrors(
+    bool InitializeNextHop(
             const std::vector<NextHopOption> &next_hops,
             int32_t& next_node_id, 
             int32_t& my_if_id,
