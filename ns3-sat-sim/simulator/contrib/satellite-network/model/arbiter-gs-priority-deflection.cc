@@ -202,7 +202,8 @@ namespace ns3 {
             const char* env = std::getenv("MOVEMENT_TAG");
             std::string movement = env ? env : "unknown";
 
-            std::string baseDir = "/home/mberma24/hypatia/paper/ns3_experiments/two_compete/runs/run_two_kuiper_isls_" + movement + "/logs_ns3/";
+            const char* log_dir_env = std::getenv("DEFLECTION_LOG_DIR");
+            std::string baseDir = log_dir_env ? std::string(log_dir_env) + "/" : "./";
 
             
             std::string filename = baseDir + "m_paths_" + std::to_string(ctx.target_node_id) + ".txt";
@@ -796,7 +797,7 @@ namespace ns3 {
         // assign values
         std::tie(next_node_id, my_if_id, next_if_id) = next_hops[0];
 
-        // ERROR: invalid next hop list (bad ttl?)
+        // ERROR: invalid next hop list (bad ttl)
         if (next_node_id < 0 || my_if_id < 0 ||  next_if_id < 0) {
             for (auto hop : next_hops) { 
                 std::cout << "E: next_node_id: " << std::get<0>(hop) << " my_if_id: " 

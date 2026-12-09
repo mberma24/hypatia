@@ -150,6 +150,9 @@ int main(int argc, char *argv[]) {
         setenv("MOVEMENT_TAG", movement.c_str(), 1);
     }
 
+    // Path-length logs from the deflection arbiters go to this run's logs_ns3 directory
+    setenv("DEFLECTION_LOG_DIR", (run_dir + "/logs_ns3").c_str(), 1);
+
     // Setting socket type
     Config::SetDefault ("ns3::TcpL4Protocol::SocketType", StringValue ("ns3::" + basicSimulation->GetConfigParamOrFail("tcp_socket_type")));
     Config::Set("/TcpFlowScheduler/EnableLogging", BooleanValue(true));

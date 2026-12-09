@@ -204,8 +204,8 @@ void ArbiterDeflection::log_paths(PacketRoutingContext  ctx) {
         }
 
         // Directory you want
-        std::string baseDir = "/home/mberma24/hypatia/paper/ns3_experiments/two_compete/"
-                            "runs/run_two_kuiper_isls_moving/logs_ns3/";
+        const char* log_dir_env = std::getenv("DEFLECTION_LOG_DIR");
+        std::string baseDir = log_dir_env ? std::string(log_dir_env) + "/" : "./";
 
         // Build filename with target_node_id
         std::string filename = baseDir + "m_paths_" + std::to_string(ctx.target_node_id) + ".txt";
