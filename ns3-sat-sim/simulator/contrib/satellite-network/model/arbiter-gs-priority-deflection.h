@@ -41,7 +41,7 @@ using NextHopOption = std::tuple<int32_t, int32_t, int32_t>;
 
 // cache types for simplicity 
 using CacheKey = std::tuple<uint32_t, uint32_t, uint16_t, uint16_t>;
-using CacheValue = std::tuple<uint32_t, uint8_t, double, ns3::Time>;
+using CacheValue = std::tuple<int32_t, int32_t, double, ns3::Time>;
 
 // 5-tuple flow identifier (src/dst IP, ports, protocol)
 struct FlowKey {
@@ -195,6 +195,11 @@ private:
     std::vector<int32_t> m_path_lengths; 
 
     void log_paths(PacketRoutingContext ctx);
+
+    // Topology facts that never change during a run, computed once on first use
+    // (IsGroundStation / IsFinalHopToGS run for every packet): -1 = not computed yet
+    std::vector<int8_t> m_is_ground_station_cache;   // per node id
+    std::vector<int8_t> m_own_if_is_gsl_cache;       // per interface id of this node
 
     
     // ******************************

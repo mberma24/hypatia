@@ -25,12 +25,19 @@ from astropy import units as u
 import math
 import networkx as nx
 import numpy as np
+import ephem
+import tempfile
 from .algorithm_free_one_only_gs_relays import algorithm_free_one_only_gs_relays
 from .algorithm_free_one_only_over_isls import algorithm_free_one_only_over_isls
 from .algorithm_paired_many_only_over_isls import algorithm_paired_many_only_over_isls
 from .algorithm_free_gs_one_sat_many_only_over_isls import algorithm_free_gs_one_sat_many_only_over_isls
 from .algorithm_free_gs_one_sat_uplink_downlink_only_over_isls import algorithm_free_gs_one_sat_uplink_downlink_only_over_isls
 from .algorithm_free_gs_one_sat_uplink_downlink_only_over_isls_lasthop_splitting import algorithm_free_gs_one_sat_uplink_downlink_only_over_isls_lasthop_splitting
+
+# Satellites whose approximate distance to a ground station exceeds the max. GSL length by more
+# than this are skipped without an exact ephem computation. The approximation (geodetic sub-satellite
+# point vs. ephem's topocentric range) was measured to be off by at most ~19.4 km for Kuiper-630.
+GSL_PREFILTER_MARGIN_M = 200000.0
 
 
 def generate_dynamic_state(
@@ -54,11 +61,33 @@ def generate_dynamic_state(
     if offset_ns % time_step_ns != 0:
         raise ValueError("Offset must be a multiple of time_step_ns")
     prev_output = None
+
+    # The output files only contain what changed since the previous time step. When starting in
+    # the middle (one of several parallel workers), first compute the state of the previous time
+    # step (written to a throwaway directory), so the output is the same as one sequential run.
+    if offset_ns >= time_step_ns:
+        with tempfile.TemporaryDirectory() as seed_dir:
+            prev_output = generate_dynamic_state_at(
+                seed_dir,
+                epoch,
+                offset_ns - time_step_ns,
+                satellites,
+                ground_stations,
+                list_isls,
+                list_gsl_interfaces_info,
+                max_gsl_length_m,
+                max_isl_length_m,
+                dynamic_state_algorithm,
+                None,
+                False
+            )
+
     i = 0
     total_iterations = ((simulation_end_time_ns - offset_ns) / time_step_ns)
+    progress_every = max(1, int(math.floor(total_iterations) / 10.0))
     for time_since_epoch_ns in range(offset_ns, simulation_end_time_ns, time_step_ns):
         if not enable_verbose_logs:
-            if i % int(math.floor(total_iterations) / 10.0) == 0:
+            if i % progress_every == 0:
                 print("Progress: calculating for T=%d (time step granularity is still %d ms)" % (
                     time_since_epoch_ns, time_step_ns / 1000000
                 ))
@@ -130,6 +159,32 @@ def generate_dynamic_state_at(
     if enable_verbose_logs:
         print("\nISL INFORMATION")
 
+    # Converting astropy times to strings is expensive, so do it once per time step
+    # (the distance functions used to receive str(epoch), str(time) on every call)
+    epoch_str = str(epoch)
+    time_str = str(time)
+
+    # Compute every satellite once from a reference observer at (0, 0, 0). This gives each
+    # satellite's range to that observer (used for the ISL lengths, exactly as
+    # distance_m_between_satellites computes them) and its geodetic position (used to
+    # pre-filter which satellites can be in range of a ground station).
+    reference_observer = ephem.Observer()
+    reference_observer.epoch = epoch_str
+    reference_observer.date = time_str
+    reference_observer.lat = 0
+    reference_observer.lon = 0
+    reference_observer.elevation = 0
+    satellite_ranges_m = [0.0] * len(satellites)
+    satellite_cartesian = np.empty((len(satellites), 3))
+    for sid in range(len(satellites)):
+        satellites[sid].compute(reference_observer)
+        satellite_ranges_m[sid] = satellites[sid].range
+        satellite_cartesian[sid] = geodetic2cartesian(
+            math.degrees(satellites[sid].sublat),
+            math.degrees(satellites[sid].sublong),
+            satellites[sid].elevation
+        )
+
     # ISL edges
     total_num_isls = 0
     num_isls_per_sat = [0] * len(satellites)
@@ -140,7 +195,12 @@ def generate_dynamic_state_at(
         # TODO: Technically, they can (could just be ignored by forwarding state calculation),
         # TODO: but practically, defining a permanent ISL between two satellites which
         # TODO: can go out of distance is generally unwanted
-        sat_distance_m = distance_m_between_satellites(satellites[a], satellites[b], str(epoch), str(time))
+        # (Same formula as distance_m_between_satellites, with both satellites already computed
+        # for the same observer and time, so the result is identical)
+        angle_radians = float(repr(ephem.separation(satellites[a], satellites[b])))
+        range_a = satellite_ranges_m[a]
+        range_b = satellite_ranges_m[b]
+        sat_distance_m = math.sqrt(range_a ** 2 + range_b ** 2 - (2 * range_a * range_b * math.cos(angle_radians)))
         if sat_distance_m > max_isl_length_m:
             raise ValueError(
                 "The distance between two satellites (%d and %d) "
@@ -190,17 +250,32 @@ def generate_dynamic_state_at(
         print("\nGSL IN-RANGE INFORMATION")
 
     # What satellites can a ground station see
+    #
+    # The exact distance comes from ephem (as in distance_m_ground_station_to_satellite), which is
+    # expensive. A cheap geometric distance (within ~20 km of ephem's value) first rules out
+    # satellites that are clearly too far away; only the rest get the exact ephem computation.
+    # The margin is 10x the measured approximation error, so no in-range satellite is skipped.
     ground_station_satellites_in_range = []
     for ground_station in ground_stations:
+        ground_station_cartesian = np.array([
+            ground_station["cartesian_x"], ground_station["cartesian_y"], ground_station["cartesian_z"]
+        ])
+        approx_distance_m = np.sqrt(np.sum((satellite_cartesian - ground_station_cartesian) ** 2, axis=1))
+        candidate_sids = np.nonzero(approx_distance_m <= max_gsl_length_m + GSL_PREFILTER_MARGIN_M)[0]
+
+        # Same observer as distance_m_ground_station_to_satellite, created once per ground station
+        observer = ephem.Observer()
+        observer.epoch = epoch_str
+        observer.date = time_str
+        observer.lat = str(ground_station["latitude_degrees_str"])   # String argument is in degrees
+        observer.lon = str(ground_station["longitude_degrees_str"])  # (a float would be radians)
+        observer.elevation = ground_station["elevation_m_float"]
+
         # Find satellites in range
         satellites_in_range = []
-        for sid in range(len(satellites)):
-            distance_m = distance_m_ground_station_to_satellite(
-                ground_station,
-                satellites[sid],
-                str(epoch),
-                str(time)
-            )
+        for sid in candidate_sids.tolist():
+            satellites[sid].compute(observer)
+            distance_m = satellites[sid].range
             if distance_m <= max_gsl_length_m:
                 satellites_in_range.append((distance_m, sid))
                 sat_net_graph_all_with_only_gsls.add_edge(

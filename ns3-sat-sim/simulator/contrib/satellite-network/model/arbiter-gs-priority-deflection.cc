@@ -18,6 +18,8 @@
  */
 
 #include "arbiter-gs-priority-deflection.h"
+#include "deflection-path-log.h"
+#include "ns3/rng-seed-manager.h"
 #include "ns3/mobility-model.h"
 #include "ns3/constant-position-mobility-model.h"
 #include "ns3/traffic-control-layer.h"
@@ -38,39 +40,39 @@
 
 /* General Deflection Settings */
 #define VERBOSE false               // Turn on logging statements
-#define GET_PATH_LENS true         // Logs the time and number of deflections before reaching to target N to m_paths_N.txt 
+#define GET_PATH_LENS false         // Logs the time and number of deflections before reaching to target N to m_paths_N.txt 
+
 #define FLAGS OVER_0                // When should we start/ramp up deflecting
 #define STATIC false                // Should the chance to deflect increase per flag or smoothly 
-                                    // BEST: false (it is not worth considering this parameter)
 #define DEFLECTION_BOOST 0          // Make it easier to deflect
 
 /* Cache Settings */
 #define USING_CACHE true            // Is the cache being used
 #define CACHE_REFRESH_RATE 0        // How long until you need to clear the entire cache (0 for never)                      
-                                    // BEST: 0   (ms)
-
 #define ENTRY_EXPIRE_RATE 150       // How long in simulation time (ms) until a cache entry expires.                        
-                                    // BEST: 150 (ms) 
-
 #define THRESHOLD_SIZE .4           // Threshold for how much the queue needs to change (%) to recalculate the value
-#define TTL_HOP_LIMIT 10000             // How much lower does a ttl need to be to recalculate the value
-#define MAX_DEFLECTIONS 10000           // How many deflections can occur per packet.
-#define DROP_DECAY .75              // If dropping in cache, multiply the threshold need by this value.                     
-                                    // BEST: UNUSED (We do not drop packets)
-#define REPEATED_DEFLECTIONS true  // Should we allow deflections to send packets back to the interface it received from.
-                                    // BEST: false
+#define TTL_HOP_LIMIT 10000         // How much lower does a ttl need to be to recalculate the value
+#define MAX_DEFLECTIONS 10000       // How many deflections can occur per packet.
+#define DROP_DECAY .75              // If dropping in cache, multiply the threshold need by this value.      
+#define REPEATED_DEFLECTIONS false  // should we allow deflections to send packets back to the interface it received from.
 
 /* Weight Settings */
-#define USE_WEIGHTS true            // Pick where to deflect via from weighted distribution
-#define WEIGHT_DECAY_RATE .018      // How fast a node will go back to being uniform
-                                    // BEST: .018 ms (goes to uniform in ~1.5s)
+#define USE_WEIGHTS false           // Pick where to deflect via from weighted distribution
+#define WEIGHT_DECAY_RATE .018      // How fast a node will go back to being uniform          
 #define WEIGHT_LEARN_RATE 1.05      // On a sendback, how much do we penalize the weight for this interface(per packet)
-                                    // BEST: ??? (Yet to find satisfying topology to test on)
+                                    
 
 
 
 
 namespace ns3 {
+    namespace {
+        // RNG for all deflection decisions, seeded from simulation_seed
+        std::mt19937& DeflectionRng() {
+            static std::mt19937 gen(ns3::RngSeedManager::GetSeed());
+            return gen;
+        }
+    }
     // ******************************
     // ====== Public Functions ======
     // ******************************
@@ -131,8 +133,6 @@ namespace ns3 {
         const auto& next_hops = m_next_hop_list[target_node_id];
         int32_t next_node_id, my_if_id, next_if_id;
 
-        
-
         PacketRoutingContext context {
                 pkt,
                 ip_header,
@@ -150,7 +150,6 @@ namespace ns3 {
             }
         }
 
-
         // if we CAN deflect (NOT guaranteed)
         if (IsFinalHopToGS(next_node_id, my_if_id) && next_hops.size() > 1) { 
             if (USE_WEIGHTS) { 
@@ -163,8 +162,9 @@ namespace ns3 {
     
             if (n_if < 0) { 
                 return HandleSpecialIDX(context, n_if); // unused
+            } else if (pkt && n_if > 0) { 
+                MarkPacket(pkt); 
             } 
-            else if (pkt && n_if > 0) { MarkPacket(pkt); } 
 
             if (n_if == 0 && GET_PATH_LENS) {
                 log_paths(context);
@@ -199,21 +199,8 @@ namespace ns3 {
                     / m_path_lengths.size();
             }
 
-            const char* env = std::getenv("MOVEMENT_TAG");
-            std::string movement = env ? env : "unknown";
-
-            const char* log_dir_env = std::getenv("DEFLECTION_LOG_DIR");
-            std::string baseDir = log_dir_env ? std::string(log_dir_env) + "/" : "./";
-
-            
-            std::string filename = baseDir + "m_paths_" + std::to_string(ctx.target_node_id) + ".txt";
-      
-            // fill out file with times and avrgs
-            std::ofstream outfile(filename, std::ios::app);
-            if (outfile.is_open()) {
-                outfile << t.GetNanoSeconds() << " " << avg << "\n";
-                outfile.close();
-            }
+            // fill out file with times and avrgs (file stays open, see deflection-path-log.h)
+            DeflectionPathLog::Append(ctx.target_node_id, t.GetNanoSeconds(), avg);
 
             // reset for next interval
             m_path_time = t;
@@ -293,9 +280,11 @@ namespace ns3 {
         //if we need to forward or drop
         uint8_t ttl = context.ip_header.GetTtl();
         PathDeflectionTag tag;
-        bool urgent = ttl < 3 || (context.pkt->PeekPacketTag(tag) && tag.GetNumDeflections() > MAX_DEFLECTIONS);
+
+        bool urgent = ttl < 3 || (context.pkt->PeekPacketTag(tag) && tag.GetNumDeflections() >= MAX_DEFLECTIONS);
         bool new_flow = m_cache.find(key) == m_cache.end();
-        // If ttl is too low to deflect or too many deflections occured
+        
+        // if ttl is too low to deflect or too many deflections occured
         if (urgent) {
             return  GetUrgentCacheValue(context, key);   
         }
@@ -332,7 +321,7 @@ namespace ns3 {
                         :  -1;   // drop (unused)
         }
 
-        int min_ttl = std::min(3, context.ip_header.GetTtl() - TTL_HOP_LIMIT);
+        int32_t min_ttl = context.ip_header.GetTtl() - TTL_HOP_LIMIT;
         Time expire_time = Simulator::Now() + MilliSeconds(ENTRY_EXPIRE_RATE);
 
         m_cache[key] = std::make_tuple(fwd, min_ttl, filled_ratio, expire_time);
@@ -343,7 +332,7 @@ namespace ns3 {
         //info for new cache entry
         double filled_ratio = GetQueueRatio(std::get<1>(context.next_hop_options[0]));
         int32_t fwd = DecideDeflection(context); 
-        int min_ttl = std::min(3, context.ip_header.GetTtl() - TTL_HOP_LIMIT);
+        int32_t min_ttl = context.ip_header.GetTtl() - TTL_HOP_LIMIT;
         Time expire_time = Simulator::Now() + MilliSeconds(ENTRY_EXPIRE_RATE);
 
         //assign entry
@@ -360,7 +349,7 @@ namespace ns3 {
         auto cache_entry = m_cache[key];
         int32_t idx =  std::get<0>(cache_entry);
         bool deflecting = idx != 0;
-        uint8_t min_ttl = std::get<1>(cache_entry);
+        int32_t min_ttl = std::get<1>(cache_entry);
         double threshold = std::get<2>(cache_entry);
         double lower_threshold_size = (idx == -1) ? THRESHOLD_SIZE : THRESHOLD_SIZE  * DROP_DECAY;
         Time expiraton_date = std::get<3>(cache_entry);
@@ -368,15 +357,12 @@ namespace ns3 {
         bool recompute_cache_entry =
                 time > expiraton_date 
                 ||  context.ip_header.GetTtl() < min_ttl
-                ||  (deflecting && (filled_ratio <= 0 || filled_ratio < threshold - (lower_threshold_size)))
-                ||  (!deflecting && (filled_ratio >= 1 || filled_ratio > threshold + THRESHOLD_SIZE));
+                ||  (deflecting && (filled_ratio <= 0 || filled_ratio < threshold - (lower_threshold_size))) // we would deflect, but the queue has dropped below the threshold
+                ||  (!deflecting && (filled_ratio >= 1 || filled_ratio > threshold + THRESHOLD_SIZE));       // we would not deflect, but the queue has rose above the threshold
 
         if (recompute_cache_entry) {
             idx = GetNewCacheValue(context, key);
-        } else { 
-            expiraton_date = time + MilliSeconds(ENTRY_EXPIRE_RATE);
-            m_cache[key] = std::make_tuple(idx, min_ttl, threshold, expiraton_date);
-        }
+        } 
         return idx;
     }
 
@@ -407,7 +393,7 @@ namespace ns3 {
 
             if (ttl >= 3 && NormalRNG() < deflected_chance) { 
                 // deflect to some non-zero index
-                return mapping[Deflect(context, weights)];
+                return mapping[Deflect(new_context, weights)];
             }
         }
         return 0; // no deflection
@@ -428,8 +414,8 @@ namespace ns3 {
                 }
             }
             return highest_passed;
-        } else { // set to the percent chance we pass
-            // for every checkpoint pass, raise the deflected_chance
+        } else {
+            // for every checkpoint pass, raise the deflection chance exponentionally 
             double exponent = pow(0.9, passed_cp - 1);
             return pow(filled, exponent);
         }
@@ -449,7 +435,7 @@ namespace ns3 {
         std::vector<size_t> preserved_indices; 
         auto weights = m_weights[context.target_node_id];
 
-        //vector of weights for new next hop list
+        // vector of weights for new next hop list
         std::vector<double> filtered_weights;
         
         for (size_t i = 0; i < context.next_hop_options.size(); ++i) {
@@ -478,11 +464,11 @@ namespace ns3 {
         int32_t idx; // index for the next hop entry we want to forward to
 
         if (USE_WEIGHTS) {
-            std::mt19937 gen(static_cast<uint32_t>(rand())); 
             std::discrete_distribution<> dist(weights.begin(), weights.end());
-            idx = dist(gen) + 1;
+            idx = dist(DeflectionRng()) + 1;
         } else {
-            idx = 1 + ( rand() % (context.next_hop_options.size() - 1));
+            std::uniform_int_distribution<size_t> pick(1, context.next_hop_options.size() - 1);
+            idx = pick(DeflectionRng());
         }
 
         // map back to real hops
@@ -490,12 +476,9 @@ namespace ns3 {
     }
 
     double ArbiterGSPriorityDeflection::NormalRNG(double avg, double sd) {
-        static std::random_device rd;
-        static std::mt19937 gen(rd());
-
         std::normal_distribution<> dist(avg, sd); 
 
-        double value = dist(gen);
+        double value = dist(DeflectionRng());
 
         //clip value at [0,1]
         if (value < 0.0) {
@@ -610,8 +593,7 @@ namespace ns3 {
         } 
         auto now = Simulator::Now();
 
-        // TODO: Add timer to stablize bumping the weights (T^ -> W^)
-        if (now < m_weight_bump_timer[context.target_node_id] + MilliSeconds(0)) { // 0: not used
+        if (now < m_weight_bump_timer[context.target_node_id] + MilliSeconds(0)) {
             m_weight_bump_timer[context.target_node_id] = now;
             return;
         }
@@ -715,11 +697,17 @@ namespace ns3 {
 
     bool ArbiterGSPriorityDeflection::IsFinalHopToGS(int32_t next_node_id, int32_t my_if_id) {
         //we simply check if this is a GSL, and if so we need to ensure THIS node is a satelight and the next node is NOT
-        bool is_gsl 
-                = m_nodes.Get(m_node_id)
-                ->GetObject<Ipv4>()
-                ->GetNetDevice(my_if_id)
-                ->GetObject<GSLNetDevice>() != 0;
+        if (my_if_id >= (int32_t) m_own_if_is_gsl_cache.size()) {
+            m_own_if_is_gsl_cache.resize(my_if_id + 1, -1);
+        }
+        if (m_own_if_is_gsl_cache[my_if_id] < 0) {
+            m_own_if_is_gsl_cache[my_if_id]
+                    = m_nodes.Get(m_node_id)
+                    ->GetObject<Ipv4>()
+                    ->GetNetDevice(my_if_id)
+                    ->GetObject<GSLNetDevice>() != 0;
+        }
+        bool is_gsl = m_own_if_is_gsl_cache[my_if_id] == 1;
         
         bool this_is_gs = IsGroundStation(m_node_id);
         bool next_is_gs = IsGroundStation(next_node_id);
@@ -727,14 +715,22 @@ namespace ns3 {
     }
 
     bool ArbiterGSPriorityDeflection::IsGroundStation(int32_t node_id) {
-        Ptr<Node> node = m_nodes.Get(node_id);
-        Ptr<Ipv4> ipv4 = node->GetObject<Ipv4>();
-        for (uint32_t i = 0; i < ipv4->GetNInterfaces(); ++i) { // for all interfaces/devices
-            if (ipv4->GetNetDevice(i)->GetObject<PointToPointLaserNetDevice>() != nullptr) { // there is no isl
-                return false;
-            }
+        if (m_is_ground_station_cache.empty()) {
+            m_is_ground_station_cache.resize(m_nodes.GetN(), -1);
         }
-        return true;
+        if (m_is_ground_station_cache[node_id] < 0) {
+            bool is_gs = true;
+            Ptr<Node> node = m_nodes.Get(node_id);
+            Ptr<Ipv4> ipv4 = node->GetObject<Ipv4>();
+            for (uint32_t i = 0; i < ipv4->GetNInterfaces(); ++i) { // for all interfaces/devices
+                if (ipv4->GetNetDevice(i)->GetObject<PointToPointLaserNetDevice>() != nullptr) { // there is no isl
+                    is_gs = false;
+                    break;
+                }
+            }
+            m_is_ground_station_cache[node_id] = is_gs;
+        }
+        return m_is_ground_station_cache[node_id] == 1;
     }
 
     // ***********************************
@@ -751,7 +747,7 @@ namespace ns3 {
             case  5: return { OVER_40, 0.4   };
             case  6: return { OVER_50, 0.5   };
             case  7: return { OVER_60, 0.6   };
-            case  8: return { OVER_70, 0.6   };
+            case  8: return { OVER_70, 0.7   };
             case  9: return { OVER_75, 0.75  };
             case 10: return { OVER_80, 0.8   };
             case 11: return { OVER_85, 0.85  };
@@ -811,6 +807,17 @@ namespace ns3 {
     std::tuple<uint16_t, uint16_t> ArbiterGSPriorityDeflection::GetPorts(const PacketRoutingContext& context) {
         uint8_t protocol = context.ip_header.GetProtocol();
         if (!context.is_request_for_source_ip_no_next_header) {
+            // TCP and UDP headers both start with the 16-bit source and destination ports (network
+            // byte order), so read just those 4 bytes instead of deserializing the whole header
+            if (protocol == 6 || protocol == 17) {
+                uint8_t ports[4];
+                if (context.pkt->CopyData(ports, 4) == 4) {
+                    return std::make_tuple(
+                            (uint16_t) ((ports[0] << 8) | ports[1]),
+                            (uint16_t) ((ports[2] << 8) | ports[3])
+                    );
+                }
+            }
             if (protocol == 6) { // TCP
                 TcpHeader tcpHeader;
                 context.pkt->PeekHeader(tcpHeader);

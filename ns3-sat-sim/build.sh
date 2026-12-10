@@ -20,9 +20,13 @@ git submodule update --init || exit 1
 # Portability fixes (macOS / clang / Python 3.12+), see ../compat/
 echo "Applying portability fixes"
 
-# basic-sim: missing #include <map>, std::string passed to a printf-style function
-if git -C contrib/basic-sim apply --check ../../../compat/basic-sim-clang.patch 2>/dev/null; then
-  git -C contrib/basic-sim apply ../../../compat/basic-sim-clang.patch || exit 1
+# basic-sim (third-party submodule) fixes: missing #include <map>, std::string passed to a
+# printf-style function (crashes with clang), and TCP flow logs kept open instead of reopened per line
+BASIC_SIM_PATCH=../../../compat/basic-sim.patch
+if ! git -C contrib/basic-sim apply --reverse --check ${BASIC_SIM_PATCH} 2>/dev/null; then
+  # Not (fully) applied yet: undo any older version of the patch on the files it touches, then apply
+  git -C contrib/basic-sim checkout -- $(git -C contrib/basic-sim apply --numstat ${BASIC_SIM_PATCH} | cut -f3) || exit 1
+  git -C contrib/basic-sim apply ${BASIC_SIM_PATCH} || exit 1
 fi
 
 # waf 2.0.18 imports the 'imp' module, which Python 3.12 removed; waf finds this shim next to itself

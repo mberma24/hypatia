@@ -21,7 +21,7 @@ fi
 
 # satgenpy
 echo "Installing dependencies for satgenpy..."
-pip install numpy astropy ephem networkx sgp4 geopy matplotlib statsmodels || exit 1
+pip install numpy scipy astropy ephem networkx sgp4 geopy matplotlib statsmodels || exit 1
 if [ $IS_MAC -eq 1 ]; then
   brew install proj geos || exit 1
 else

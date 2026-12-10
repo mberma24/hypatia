@@ -18,6 +18,7 @@
  */
 
 #include "arbiter-deflection.h"
+#include "deflection-path-log.h"
 #include "path-deflection-tag.h"
 #include <algorithm>
 #include <numeric>
@@ -203,20 +204,8 @@ void ArbiterDeflection::log_paths(PacketRoutingContext  ctx) {
                 / m_path_lengths.size();
         }
 
-        // Directory you want
-        const char* log_dir_env = std::getenv("DEFLECTION_LOG_DIR");
-        std::string baseDir = log_dir_env ? std::string(log_dir_env) + "/" : "./";
-
-        // Build filename with target_node_id
-        std::string filename = baseDir + "m_paths_" + std::to_string(ctx.target_node_id) + ".txt";
-   
-        // Open file in append mode
-        std::ofstream outfile(filename, std::ios::app);
-        if (outfile.is_open()) {
-            outfile << t.GetNanoSeconds() << " " << avg << "\n";
-            outfile.close();
-        }
-
+        // fill out file with times and avrgs (file stays open, see deflection-path-log.h)
+        DeflectionPathLog::Append(ctx.target_node_id, t.GetNanoSeconds(), avg);
 
         // Reset for next interval
         m_path_time = t;
